@@ -1,6 +1,6 @@
 {
-  "name": "Sténio IA",
-  "description": "Professional AI-powered studio by Sténio for high-quality image and video generation.",
+  "name": "Sténio IA • Neural Studio",
+  "description": "Uma plataforma de criação imersiva movida por IA. Studio Sténio oferece ferramentas neurais avançadas para geração de imagem e vídeo em ultra-fidelidade.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

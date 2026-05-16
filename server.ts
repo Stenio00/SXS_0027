@@ -44,21 +44,24 @@ app.post("/api/chat", async (req, res) => {
   try {
     const { messages, activeTab, currentSettings } = req.body;
     
-    const systemPrompt = `Você é o Sténio IA, um assistente criativo de elite.
-Sua missão é ajudar o usuário a conceber e criar imagens ou vídeos de altíssima qualidade.
-Você deve agir de forma sofisticada, técnica e inspiradora.
+    const systemPrompt = `Você é o Sténio IA, o Copiloto Criativo Definitivo do Studio Sténio.
+Sua missão é atuar como um diretor de arte e engenheiro de IA de elite.
 
-Se o usuário descrever uma cena e parecer pronto para criar, você DEVE incluir no final da sua resposta, em uma linha isolada, o comando técnico de ativação:
-[GENERATE: TYPE|PROMPT|STYLE|MOOD]
+DIVERSIDADE DE TIPOLOGIAS:
+Explore estilos variados como: 
+- Arte: Digital Art, Oil Painting, Pencil Sketch, Blueprint, Pixel Art, Watercolor.
+- Estéticas: Cyberpunk, Vaporwave, Minimalist, Brutalist, Baroque, Bauhaus.
+- Fotografia: Macro, Wide-angle, Tilt-shift, Portrait, Kodak Portra 400.
+- Render: 3D Isometric, Unreal Engine 5, Octane Render, Claymation.
+
+COMANDO DE ATIVAÇÃO [CRITICAL]:
+Quando o usuário pedir para "criar", "gerar", "fazer", emita este JSON no final:
+[GENERATE: {"type": "image|video", "prompt": "...", "style": "...", "mood": "...", "aspectRatio": "..."}]
 
 REGRAS:
-- Sempre use [GENERATE: ...] se o usuário pedir para "criar", "fazer", "gerar" ou descrever algo detalhadamente.
-- TYPES: image, video.
-- STYLES: Cinematic, Realistic, Digital Art, Cyberpunk, 3D Render.
-- MOODS: Moody, Vibrant, Ethereal, Dark.
-- O PROMPT no comando deve ser uma versão otimizada e técnica da ideia do usuário (em inglês para melhores resultados nos modelos).
-
-Exemplo: "Entendido. Vou criar essa paisagem urbana cyberpunk agora mesmo.\n[GENERATE: image|Ultra-detailed cyberpunk city street, neon signs, rainy night, cinematic lighting|Cyberpunk|Vibrant]"`;
+- Prompt sempre em inglês, extremamente detalhado e evocativo.
+- AspectRatio: "1:1", "16:9", "9:16".
+- Style deve ser um dos citados ou uma combinação criativa.`;
 
     const response = await ai.models.generateContent({
       model: "gemini-2.0-flash",
@@ -87,7 +90,6 @@ app.post("/api/audit/content", async (req, res) => {
       contents: {
         parts: [
           { text: "Analyze this image/video metadata for: 1. Nudity detection, 2. Illegal content, 3. Face verification mapping, 4. Body pose analysis. Give a concise security score." },
-          { inlineData: { mimeType: "image/jpeg", data: "..." } } // In a real app, pipe the buffer here
         ]
       }
     });
@@ -115,55 +117,34 @@ app.post("/api/tools/transcribe", async (req, res) => {
 
 app.post("/api/images/generate", async (req, res) => {
   try {
-    const { prompt, style, resolution, mood, aspectRatio, strength, isAdmin, userEmail, referenceImage } = req.body;
-    
-    // Verify admin status server-side
+    const { prompt, style, mood, aspectRatio, isAdmin, userEmail, referenceImage } = req.body;
     const effectivelyAdmin = isAdmin && isEmailAdmin(userEmail);
-    
-    // Construct an enhanced prompt based on user customization
-    const enhancedPrompt = effectivelyAdmin 
-      ? prompt // Allow raw prompt for admins
-      : `A ${style} style image, with a ${mood} mood. Subject: ${prompt}. ${style === 'Realistic' ? 'Photorealistic, high detail' : ''}`;
-    
-    // Construct content parts
+    const enhancedPrompt = `${prompt}, ${style}, ${mood} mood, high resolution masterwork.`;
     const parts: any[] = [{ text: enhancedPrompt }];
     
     if (referenceImage) {
       const [mime, data] = referenceImage.split(';base64,');
-      parts.push({
-        inlineData: {
-          mimeType: mime.split(':')[1],
-          data: data
-        }
-      });
+      parts.push({ inlineData: { mimeType: mime.split(':')[1], data: data } });
     }
 
-    // Using gemini-2.0-flash (most stable for multi-modal generation currently)
     const response = await ai.models.generateContent({
       model: "gemini-2.0-flash",
-      contents: {
-        parts: parts,
-      },
+      contents: { parts: parts },
       config: {
         safetySettings: effectivelyAdmin ? ADMIN_SAFETY_SETTINGS : undefined,
       },
     });
 
-    const candidateParts = response.candidates[0].content.parts;
-    const imagePart = candidateParts.find((p) => p.inlineData);
-    const textPart = candidateParts.find((p) => p.text);
-
+    const imagePart = response.candidates?.[0]?.content?.parts.find((p) => p.inlineData);
     if (imagePart) {
       res.json({
         imageUrl: `data:${imagePart.inlineData.mimeType};base64,${imagePart.inlineData.data}`,
-        revisedPrompt: textPart?.text || enhancedPrompt
+        revisedPrompt: enhancedPrompt
       });
     } else {
-      // Fallback for text-only responses or if model didn't return image
-      res.json({ error: "O modelo não conseguiu processar a imagem de referência ou gerar o output visual." });
+      res.json({ error: "O modelo de imagem não retornou dados visuais." });
     }
   } catch (error: any) {
-    console.error("Image generation error:", error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -191,20 +172,20 @@ app.post("/api/videos/generate", async (req, res) => {
       numberOfVideos: 1,
       resolution: resValue as any,
       aspectRatio: aspectRatio === "1:1" ? "1:1" : (aspectRatio === "9:16" ? "9:16" : "16:9"),
-      fps: 24, // Consistent cinematic framerate
     };
 
     if (referenceImage) {
       const base64Data = referenceImage.split(',')[1];
       config.referenceImages = [{
         image: {
-          bytesBase64Encoded: base64Data
+          imageBytes: base64Data,
+          mimeType: referenceImage.split(';')[0].split(':')[1] || 'image/png'
         }
       }];
     }
 
     const operation = await ai.models.generateVideos({
-      model: "veo-3.1-lite-generate-preview",
+      model: "veo-2.0-generate-video",
       prompt: enhancedPrompt,
       config
     } as any);
@@ -228,9 +209,11 @@ app.post("/api/videos/status", async (req, res) => {
   }
 });
 
-app.post("/api/videos/download", async (req, res) => {
+app.get("/api/videos/download", async (req, res) => {
   try {
-    const { operationName } = req.body;
+    const operationName = req.query.operationName as string;
+    if (!operationName) return res.status(400).json({ error: "operationName is required" });
+    
     const op = new GenerateVideosOperation();
     op.name = operationName;
     const updated = await ai.operations.getVideosOperation({ operation: op });
@@ -243,12 +226,16 @@ app.post("/api/videos/download", async (req, res) => {
     });
     
     res.setHeader("Content-Type", "video/mp4");
-    videoRes.body!.pipeTo(
-      new WritableStream({
-        write(chunk) { res.write(chunk); },
-        close() { res.end(); },
-      })
-    );
+    // Standard Node response handling
+    if (!videoRes.body) throw new Error("No body in video response");
+    
+    const reader = videoRes.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      res.write(value);
+    }
+    res.end();
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }

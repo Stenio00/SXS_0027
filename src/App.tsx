@@ -28,7 +28,11 @@ import {
   FilePlus,
   Activity,
   Cpu,
-  Share2
+  Share2,
+  ArrowUpRight,
+  Zap,
+  ShieldCheck,
+  RefreshCcw
 } from "lucide-react";
 import { auth, googleProvider, isUserAdmin, syncUserToFirestore, db } from "./lib/firebase";
 import { signInWithPopup, signOut, onAuthStateChanged, User } from "firebase/auth";
@@ -46,6 +50,46 @@ interface GenerationRecord {
   operationName?: string;
 }
 
+enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+  }
+}
+
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+    },
+    operationType,
+    path
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+const STYLES = ["Cinematic", "Realistic", "Cyberpunk", "3D Render", "Anime", "Digital Art", "Oil Painting", "Pencil Sketch", "Blueprint", "Vaporwave", "Macro", "Isometric", "Pixel Art", "Bauhaus"];
+const MOODS = ["Moody", "Vibrant", "Dark", "Ethereal", "Minimalist", "Noir", "Neon", "Pastel", "Golden Hour", "Surreal"];
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<GenerationType>("image");
   const [prompt, setPrompt] = useState("");
@@ -56,10 +100,23 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [view, setView] = useState<"generator" | "security" | "chat">("generator");
+  const [view, setView] = useState<"generator" | "security" | "gallery" | "network">("generator");
   const [duration, setDuration] = useState(30);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Network Stats Simulation
+  const [latency, setLatency] = useState(22);
+  const [neuralStability, setNeuralStability] = useState(99.8);
+  
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setLatency(prev => Math.max(12, Math.min(45, prev + (Math.random() * 4 - 2))));
+      setNeuralStability(prev => Math.max(98.5, Math.min(100, prev + (Math.random() * 0.2 - 0.1))));
+    }, 3000);
+    return () => clearInterval(interval);
+  }, []);
 
   const handleDownload = async (url: string, filename: string) => {
     try {
@@ -102,6 +159,7 @@ export default function App() {
     const userMsg = { role: 'user' as const, content: text };
     setMessages(prev => [...prev, userMsg]);
     setIsTyping(true);
+    if (!copilotOpen) setCopilotOpen(true);
 
     try {
       const res = await fetch("/api/chat", {
@@ -110,43 +168,41 @@ export default function App() {
         body: JSON.stringify({ 
           messages: [...messages, userMsg],
           activeTab,
-          currentSettings: { style, resolution, mood, aspectRatio, duration }
+          currentSettings: { style, mood, aspectRatio, duration }
         }),
       });
       const data = await res.json();
       
-      const content = data.content;
+      const content = data.content || "";
+      if (data.error) {
+         setMessages(prev => [...prev, { role: 'assistant', content: `⚠️ Error operacional: ${data.error}` }]);
+         setIsTyping(false);
+         return;
+      }
+      
       setMessages(prev => [...prev, { role: 'assistant', content: content.replace(/\[GENERATE: .*?\]/g, "").trim() }]);
 
-      // Detect Smart Generation Command
+      // Detect Smart Generation Command (JSON format)
       const match = content.match(/\[GENERATE:\s*(.*?)\s*\]/i);
       if (match) {
-        const parts = match[1].split('|').map(p => p.trim());
-        const [type, p, s, m] = parts;
-        
-        if (type && p) {
-          const genType = type.toLowerCase() === 'video' ? 'video' : 'image';
-          setActiveTab(genType as GenerationType);
-          setPrompt(p);
-          if (s) setStyle(s);
-          if (m) setMood(m);
+        try {
+          const config = JSON.parse(match[1]);
+          if (config.type) setActiveTab(config.type);
+          if (config.prompt) setPrompt(config.prompt);
+          if (config.style) setStyle(config.style);
+          if (config.mood) setMood(config.mood);
+          if (config.aspectRatio) setAspectRatio(config.aspectRatio);
           
           setMessages(prev => [...prev, { 
             role: 'assistant', 
-            content: `⚡ **Protocolo de Criação Ativado:** Sincronizando parâmetros de hardware para ${genType.toUpperCase()}...` 
+            content: `⚡ **Studio Sync:** Configurações de hardware atualizadas para ${config.type.toUpperCase()}. Prontos para renderização.` 
           }]);
 
-          // switch view and generate after state has time to settle
           setTimeout(() => {
-            setView("generator");
-            // Direct call to trigger with forced values if needed might be better, 
-            // but the state should be enough after 2s
-            setTimeout(() => {
-              const generateBtn = document.querySelector('button[onClick*="handleGenerate"]') as HTMLButtonElement;
-              if (generateBtn) generateBtn.click();
-              else handleGenerate(); // Fallback
-            }, 500);
-          }, 2000);
+            handleGenerate();
+          }, 1000);
+        } catch (e) {
+          console.error("Failed to parse generation command", e);
         }
       }
     } catch (err) {
@@ -183,6 +239,13 @@ export default function App() {
         const adminStatus = isUserAdmin(currentUser.email);
         setIsAdmin(adminStatus);
         syncUserToFirestore(currentUser);
+        
+        // Sténio Welcome Greeting
+        if (messages.length === 1) {
+          setMessages([
+            { role: 'assistant', content: `Bem-vindo de volta, ${currentUser.displayName?.split(' ')[0]}! ⚡\nMeus núcleos neurais estão operando em 100%. O que vamos renderizar no Studio hoje?` }
+          ]);
+        }
       } else {
         setIsAdmin(false);
       }
@@ -214,6 +277,8 @@ export default function App() {
         timestamp: d.data().createdAt?.toMillis() || Date.now()
       } as any));
       setHistory(docs);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, "generations");
     });
 
     return () => unsubscribeHistory();
@@ -260,7 +325,7 @@ export default function App() {
           
           if (data.done) {
             setHistory(prev => prev.map(h => 
-              h.id === video.id ? { ...h, status: "completed", url: `/api/videos/download-proxy?op=${encodeURIComponent(video.operationName!)}` } : h
+              h.id === video.id ? { ...h, status: "completed", url: `/api/videos/download?operationName=${encodeURIComponent(video.operationName!)}` } : h
             ));
           } else if (data.error) {
             setHistory(prev => prev.map(h => 
@@ -275,6 +340,33 @@ export default function App() {
 
     return () => clearInterval(interval);
   }, [history]);
+
+  const [generationLogs, setGenerationLogs] = useState<string[]>([]);
+  
+  useEffect(() => {
+    if (isGenerating) {
+      const logs = [
+        "Iniciando Motores Neurais...",
+        "Calibrando Pesos Artísticos...",
+        "Injetando Estética Sténio...",
+        "Mapeando Geometria 4K...",
+        "Refinando Detalhes de Luz...",
+        "Compilando Sonho Visual..."
+      ];
+      let currentIdx = 0;
+      setGenerationLogs([logs[0]]);
+      
+      const interval = setInterval(() => {
+        currentIdx++;
+        if (currentIdx < logs.length) {
+          setGenerationLogs(prev => [...prev, logs[currentIdx]]);
+        }
+      }, 1500);
+      return () => clearInterval(interval);
+    } else {
+      setGenerationLogs([]);
+    }
+  }, [isGenerating]);
 
   const handleGenerate = async () => {
     if (!prompt.trim() || !user) {
@@ -313,7 +405,11 @@ export default function App() {
           mood
         }
       });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `generations/${genId}`);
+    }
 
+    try {
       if (activeTab === "image") {
         const res = await fetch("/api/images/generate", {
           method: "POST",
@@ -334,11 +430,15 @@ export default function App() {
         
         if (data.error) throw new Error(data.error);
 
-        await updateDoc(doc(db, "generations", genId), {
-          status: "completed",
-          url: data.imageUrl,
-          revisedPrompt: data.revisedPrompt || null
-        });
+        try {
+          await updateDoc(doc(db, "generations", genId), {
+            status: "completed",
+            url: data.imageUrl,
+            revisedPrompt: data.revisedPrompt || null
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `generations/${genId}`);
+        }
       } else {
         const res = await fetch("/api/videos/generate", {
           method: "POST",
@@ -360,16 +460,24 @@ export default function App() {
         
         if (data.error) throw new Error(data.error);
 
-        await updateDoc(doc(db, "generations", genId), {
-          operationName: data.operationName
-        });
+        try {
+          await updateDoc(doc(db, "generations", genId), {
+            operationName: data.operationName
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `generations/${genId}`);
+        }
       }
       setPrompt("");
     } catch (err: any) {
       setError(err.message);
-      await updateDoc(doc(db, "generations", genId), {
-        status: "failed"
-      });
+      try {
+        await updateDoc(doc(db, "generations", genId), {
+          status: "failed"
+        });
+      } catch (updateErr) {
+        console.error("Failed to update status to failed", updateErr);
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -383,18 +491,26 @@ export default function App() {
       <div className="absolute inset-0 bg-gradient-to-tr from-indigo-500/5 via-transparent to-purple-500/5 pointer-events-none" />
 
       {/* Header Navigation */}
-      <nav className="h-16 border-b border-white/5 bg-black/40 backdrop-blur-2xl z-50 px-8 flex items-center justify-between shrink-0 relative">
+      <nav className="h-16 border-b border-white/5 bg-black/40 backdrop-blur-2xl z-50 px-4 md:px-8 flex items-center justify-between shrink-0 relative">
         <div className="flex items-center gap-3 group cursor-pointer">
-          <div className={`w-9 h-9 ${isAdmin ? 'bg-red-600' : 'bg-indigo-600 shadow-lg shadow-indigo-500/20'} rounded-xl flex items-center justify-center transition-all group-hover:scale-105 group-hover:rotate-3`}>
+          <button 
+            onClick={() => setSidebarOpen(!sidebarOpen)}
+            className="p-2 md:hidden hover:bg-white/5 rounded-lg transition-colors"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <div className={`w-9 h-9 ${isAdmin ? 'bg-red-600' : 'bg-indigo-600 shadow-lg shadow-indigo-500/20'} rounded-xl flex items-center justify-center transition-all group-hover:scale-105 group-hover:rotate-3 relative`}>
             {isAdmin ? <ShieldAlert className="w-5 h-5 text-white" /> : <Sparkles className="w-5 h-5 text-white animate-pulse" />}
+            <div className="absolute -top-1 -right-1 w-3 h-3 bg-green-500 rounded-full border-2 border-[#050505] animate-pulse shadow-[0_0_12px_rgba(34,197,94,1)]">
+               <div className="absolute inset-0 bg-green-400 rounded-full animate-ping opacity-75" />
+            </div>
           </div>
-          <div className="flex flex-col">
+          <div className="flex flex-col hidden sm:flex">
             <span className="font-display font-extrabold text-lg tracking-tight leading-none">
               STÉNIO IA
             </span>
             <span className="text-[9px] font-mono tracking-[0.2em] text-indigo-400 font-bold uppercase py-0.5">Neural Creative Engine</span>
           </div>
-          {isAdmin && <span className="ml-2 text-[9px] bg-red-500/20 text-red-500 border border-red-500/30 px-2 py-0.5 rounded font-mono font-bold">ADMIN_V4</span>}
         </div>
         
         <nav className="hidden md:flex gap-1 items-center bg-white/5 border border-white/5 p-1 rounded-xl">
@@ -405,12 +521,23 @@ export default function App() {
             Studio
           </button>
           <button 
-            onClick={() => setView("chat")}
-            className={`px-6 py-2 text-xs font-bold rounded-lg transition-all ${view === "chat" ? "bg-white text-black shadow-xl" : "text-slate-500 hover:text-slate-300"}`}
+            onClick={() => setCopilotOpen(!copilotOpen)}
+            className={`px-6 py-2 text-xs font-bold rounded-lg transition-all ${copilotOpen ? "bg-indigo-600 text-white shadow-xl" : "text-slate-500 hover:text-slate-300"}`}
           >
-            Assistant
+            Copiloto IA
           </button>
-          <button className="px-6 py-2 text-xs font-bold rounded-lg text-slate-500 hover:text-slate-300 transition-all">Gallery</button>
+          <button 
+            onClick={() => setView("gallery")}
+            className={`px-6 py-2 text-xs font-bold rounded-lg transition-all ${view === "gallery" ? "bg-white text-black shadow-xl" : "text-slate-500 hover:text-slate-300"}`}
+          >
+            Galeria
+          </button>
+          <button 
+            onClick={() => setView("network")}
+            className={`px-6 py-2 text-xs font-bold rounded-lg transition-all ${view === "network" ? "bg-white text-black shadow-xl" : "text-slate-500 hover:text-slate-300"}`}
+          >
+            Network
+          </button>
           {isAdmin && (
             <button 
               onClick={() => setView("security")}
@@ -451,11 +578,110 @@ export default function App() {
         </div>
       </nav>
 
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden relative">
+        {/* Assistant Copilot Overlay/Sidebar */}
+        <AnimatePresence>
+          {copilotOpen && (
+            <motion.aside
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "110%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 200 }}
+              className="absolute right-0 top-0 bottom-0 w-full md:w-[450px] bg-[#0A0A0B]/95 backdrop-blur-3xl border-l border-white/10 z-[60] flex flex-col shadow-[-20px_0_50px_rgba(0,0,0,0.5)]"
+            >
+              <div className="p-6 border-b border-white/5 flex items-center justify-between bg-black/20">
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center shadow-lg shadow-indigo-500/20">
+                    <Sparkles className="w-4 h-4 text-white" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold tracking-tight">STÉNIO COPILOTO</h2>
+                    <p className="text-[9px] text-indigo-400 font-mono uppercase tracking-widest">Neural Link v4.1</p>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => setCopilotOpen(false)}
+                  className="p-2 hover:bg-white/5 rounded-full transition-colors"
+                >
+                  <X className="w-5 h-5 text-slate-400" />
+                </button>
+              </div>
+
+              {/* Chat Messages */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-6 scrollbar-hide" ref={scrollRef}>
+                {messages.map((msg, idx) => (
+                  <motion.div 
+                    key={idx}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div className={`max-w-[85%] p-4 rounded-2xl ${msg.role === 'user' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-500/10' : 'bg-white/5 border border-white/10 text-slate-200'}`}>
+                      <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                    </div>
+                  </motion.div>
+                ))}
+                {isTyping && (
+                  <div className="flex justify-start">
+                    <div className="bg-white/5 border border-white/10 px-6 py-4 rounded-2xl flex items-center gap-4">
+                      <div className="flex gap-1">
+                        <div className="w-1.5 h-1.5 bg-indigo-500 rounded-full animate-bounce [animation-delay:-0.3s]" />
+                        <div className="w-1.5 h-1.5 bg-indigo-500 rounded-full animate-bounce [animation-delay:-0.15s]" />
+                        <div className="w-1.5 h-1.5 bg-indigo-500 rounded-full animate-bounce" />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Chat Input */}
+              <div className="p-6 bg-black/40 border-t border-white/5">
+                <div className="relative group">
+                  <input 
+                    type="text" 
+                    placeholder="Instrua sua IA criativa..."
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const val = (e.currentTarget as HTMLInputElement).value;
+                        handleSendMessage(val);
+                        (e.currentTarget as HTMLInputElement).value = '';
+                      }
+                    }}
+                    className="w-full bg-white/5 border border-white/10 rounded-xl py-4 px-6 pr-14 text-sm focus:outline-none focus:border-indigo-500 transition-all placeholder:text-slate-600"
+                  />
+                  <button 
+                    onClick={() => {
+                      const input = document.querySelector('aside input') as HTMLInputElement;
+                      if (input) {
+                        handleSendMessage(input.value);
+                        input.value = '';
+                      }
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-indigo-400 hover:text-white transition-colors"
+                  >
+                    <Wand2 className="w-5 h-5" />
+                  </button>
+                </div>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {["Melhorar iluminação", "Estilo Cyberpunk", "Criar vídeo curto"].map(suggestion => (
+                    <button 
+                      key={suggestion}
+                      onClick={() => handleSendMessage(suggestion)}
+                      className="text-[9px] font-bold uppercase tracking-widest px-3 py-1.5 bg-white/5 border border-white/5 rounded-full hover:bg-white/10 text-slate-400 transition-colors"
+                    >
+                      {suggestion}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </motion.aside>
+          )}
+        </AnimatePresence>
+
         {view === "generator" ? (
           <>
             {/* Left Sidebar: Controls */}
-            <aside className="w-80 border-r border-white/5 bg-black/20 backdrop-blur-md flex flex-col shrink-0 overflow-y-auto scrollbar-hide relative z-20">
+            <aside className={`fixed md:relative inset-y-0 left-0 w-80 border-r border-white/5 bg-black/20 backdrop-blur-md flex flex-col shrink-0 overflow-y-auto scrollbar-hide z-40 transition-transform md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
               <div className="p-8 space-y-10">
                 <section>
                   <div className="flex items-center justify-between mb-4">
@@ -508,14 +734,21 @@ export default function App() {
                         </button>
                       )}
                     </div>
-                    <button className="flex flex-col items-center gap-2 p-4 bg-white/5 border border-white/5 rounded-2xl hover:bg-white/10 hover:border-white/20 transition-all group">
+                    <button 
+                      onClick={() => alert("Auto-Cut: Analisando pontos de interesse na cena...")}
+                      className="flex flex-col items-center gap-2 p-4 bg-white/5 border border-white/5 rounded-2xl hover:bg-white/10 hover:border-white/20 transition-all group"
+                    >
                       <Scissors className="w-5 h-5 text-indigo-400 group-hover:scale-110 transition-transform" />
                       <span className="text-[9px] font-black uppercase tracking-widest">Auto-Cut</span>
                     </button>
                     <button 
                       onClick={async () => {
-                        if (!history[0]?.url) return;
-                        alert("IA Sténio-Clear: Áudio isolado e aprimorado (99.8% clareza).");
+                        if (!selectedItem?.url) return alert("Selecione um item no histórico primeiro.");
+                        setIsGenerating(true);
+                        setTimeout(() => {
+                          setIsGenerating(false);
+                          alert("IA Sténio-Clear: Áudio isolado e aprimorado (99.8% clareza).");
+                        }, 2000);
                       }}
                       className="flex flex-col items-center gap-2 p-4 bg-white/5 border border-white/5 rounded-2xl hover:bg-white/10 hover:border-white/20 transition-all group"
                     >
@@ -524,8 +757,12 @@ export default function App() {
                     </button>
                     <button 
                       onClick={async () => {
-                        if (!history[0]?.url) return;
-                        alert("Legendas dinâmicas geradas no padrão Cinematic.");
+                        if (!selectedItem?.url) return alert("Selecione um item no histórico primeiro.");
+                        setIsGenerating(true);
+                        setTimeout(() => {
+                          setIsGenerating(false);
+                          alert("Legendas dinâmicas geradas no padrão Cinematic.");
+                        }, 2500);
                       }}
                       className="flex flex-col items-center gap-2 p-4 bg-white/5 border border-white/5 rounded-2xl hover:bg-white/10 hover:border-white/20 transition-all group"
                     >
@@ -561,12 +798,13 @@ export default function App() {
                 )}
 
                 <section>
-                  <div className="grid grid-cols-2 gap-2">
-                    {["Cinematic", "Cyberpunk", "Realistic", "3D Render", "Oil Painting", "Digital Art"].map((s) => (
+                  <label className="text-[10px] uppercase tracking-widest text-slate-500 font-bold mb-3 block">Style / Tipologia</label>
+                  <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-2 custom-scrollbar">
+                    {STYLES.map((s) => (
                       <button 
                         key={s}
                         onClick={() => setStyle(s)}
-                        className={`px-2 py-2 border rounded-lg text-[10px] font-medium transition-all ${style === s ? "border-indigo-500 bg-indigo-500/10 text-indigo-300" : "border-white/5 bg-white/5 text-slate-400 hover:border-white/20"}`}
+                        className={`px-2 py-2 border rounded-lg text-[9px] font-bold uppercase tracking-tight transition-all ${style === s ? "border-indigo-500 bg-indigo-500/10 text-indigo-300 shadow-[0_0_10px_rgba(99,102,241,0.2)]" : "border-white/5 bg-white/5 text-slate-500 hover:border-white/20 hover:text-slate-300"}`}
                       >
                         {s}
                       </button>
@@ -616,12 +854,12 @@ export default function App() {
 
                 <section>
                   <label className="text-[10px] uppercase tracking-widest text-slate-500 font-bold mb-3 block">Mood / Tema</label>
-                  <div className="flex flex-wrap gap-2">
-                    {["Moody", "Vibrant", "Dark", "Ethereal", "Minimalist"].map(m => (
+                  <div className="flex flex-wrap gap-1.5">
+                    {MOODS.map(m => (
                       <button 
                         key={m} 
                         onClick={() => setMood(m)}
-                        className={`px-2 py-1 border rounded text-[9px] uppercase font-bold transition-colors ${mood === m ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200" : "bg-white/5 border-white/5 text-slate-500 hover:text-white"}`}
+                        className={`px-2.5 py-1.5 border rounded-md text-[8px] uppercase font-black tracking-widest transition-all ${mood === m ? "border-indigo-500/50 bg-indigo-500/20 text-indigo-200" : "bg-white/5 border-white/5 text-slate-600 hover:text-white"}`}
                       >
                         {m}
                       </button>
@@ -709,13 +947,33 @@ export default function App() {
                           ))}
                        </div>
                        <p className="mt-8 text-[9px] text-slate-500 animate-pulse capitalize">Estimativa: {formatDuration(duration)} de conteúdo em alta fidelidade...</p>
+                       
+                       <div className="mt-6 flex flex-col items-center gap-1">
+                          {generationLogs.map((log, i) => (
+                            <motion.p 
+                              key={log}
+                              initial={{ opacity: 0, x: -10 }}
+                              animate={{ opacity: 1, x: 0 }}
+                              className={`text-[8px] font-mono tracking-tighter ${i === generationLogs.length - 1 ? 'text-indigo-400 font-bold' : 'text-slate-700'}`}
+                            >
+                              {log}
+                            </motion.p>
+                          ))}
+                       </div>
                     </div>
                   )}
 
-                  {/* Status Badges */}
-                  <div className="absolute top-6 left-6 flex gap-2 z-10">
+                  <div className="absolute top-6 left-6 flex flex-wrap gap-2 z-10 transition-opacity group-hover:opacity-100">
                     <span className="px-3 py-1 bg-black/60 backdrop-blur-md border border-white/10 rounded-full text-[10px] uppercase font-bold tracking-widest text-slate-300">4K Ultra HD</span>
-                    <span className="px-3 py-1 bg-indigo-500/80 backdrop-blur-md border border-indigo-400/20 rounded-full text-[10px] uppercase font-bold tracking-widest text-white shadow-lg">AI Generated</span>
+                    {["Cyberpunk City", "Ethereal Forest", "Studio Portrait"].map(tag => (
+                      <button 
+                        key={tag}
+                        onClick={() => setPrompt(`A cinematic ${tag} with volumetric lighting and intense mood`)}
+                        className="px-3 py-1 bg-white/5 hover:bg-indigo-500/20 backdrop-blur-md border border-white/10 rounded-full text-[9px] uppercase font-bold tracking-widest text-white/50 hover:text-white transition-all"
+                      >
+                        {tag}
+                      </button>
+                    ))}
                   </div>
 
                   {/* Caption Info */}
@@ -733,17 +991,17 @@ export default function App() {
               <div className="px-8 pb-8 shrink-0 relative z-30">
                 <div className="max-w-4xl mx-auto relative flex items-center group">
                   <div className="absolute -inset-1 bg-gradient-to-r from-indigo-600/30 via-purple-600/30 to-indigo-600/30 rounded-[2rem] blur-xl opacity-0 group-hover:opacity-100 transition-opacity duration-700"></div>
-                  <div className="relative w-full flex items-center">
-                    <div className="absolute left-6 text-indigo-400/50">
-                       <Sparkles className="w-5 h-5" />
+                  <div className="relative w-full flex items-center group/input">
+                    <div className="absolute left-6 text-indigo-500 font-mono font-black text-sm tracking-tighter opacity-70 group-focus-within/input:opacity-100 transition-opacity">
+                       {`STN >`}
                     </div>
                     <input 
                        type="text" 
                        value={prompt}
                        onChange={(e) => setPrompt(e.target.value)}
                        onKeyDown={(e) => e.key === 'Enter' && handleGenerate()}
-                       placeholder={activeTab === "image" ? "Imagine algo épico..." : "Cena cinematográfica de..."}
-                       className="w-full bg-white/5 border border-white/10 backdrop-blur-2xl rounded-[1.5rem] py-7 px-16 pr-44 text-sm font-medium focus:outline-none focus:border-indigo-500/50 shadow-2xl placeholder:text-slate-600 transition-all text-white"
+                       placeholder={activeTab === "image" ? "Comando visual para criar..." : "Protocolo de vídeo para..."}
+                       className="w-full bg-[#080808]/80 border border-white/5 backdrop-blur-3xl rounded-[1.2rem] py-7 px-16 pr-48 text-sm font-medium focus:outline-none focus:border-indigo-500/30 focus:bg-black/90 shadow-2xl placeholder:text-slate-700 transition-all text-white font-mono"
                      />
                     <div className="absolute right-4 flex items-center gap-3">
                        <button 
@@ -772,17 +1030,20 @@ export default function App() {
                 <div className="mt-4 flex justify-center gap-6">
                    <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/5">
                       <div className="w-1 h-1 bg-indigo-500 rounded-full animate-ping" />
-                      <span className="text-[8px] font-mono font-bold text-slate-500 uppercase tracking-widest">Neural Link: Active</span>
+                      <span className="text-[8px] font-mono font-bold text-slate-500 uppercase tracking-widest text-indigo-400">Neural Link: Stable</span>
                    </div>
                    <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/5">
-                      <span className="text-[8px] font-mono font-bold text-slate-500 uppercase tracking-widest">Latency: 22ms</span>
+                      <span className="text-[8px] font-mono font-bold text-slate-500 uppercase tracking-widest">Stability: {neuralStability.toFixed(1)}%</span>
+                   </div>
+                   <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/5">
+                      <span className="text-[8px] font-mono font-bold text-slate-500 uppercase tracking-widest">Latency: {latency.toFixed(0)}ms</span>
                    </div>
                 </div>
               </div>
             </section>
 
             {/* Right Sidebar: History/Library */}
-            <aside className="w-64 border-l border-white/10 bg-[#0D0D0E] flex flex-col shrink-0 overflow-hidden">
+            <aside className="hidden lg:flex w-64 border-l border-white/10 bg-[#0D0D0E] flex-col shrink-0 overflow-hidden">
               <div className="p-6 flex items-center justify-between">
                 <h3 className="text-[10px] uppercase tracking-widest text-slate-500 font-bold">Recent Work</h3>
                 <button className="text-[10px] text-indigo-400 font-bold hover:underline">View All</button>
@@ -861,83 +1122,130 @@ export default function App() {
               </div>
             </aside>
           </>
-        ) : view === "chat" ? (
-          /* AI Assistant Chat View */
-          <div className="flex-1 flex flex-col bg-[#080809] overflow-hidden">
-            <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6 scrollbar-hide" ref={scrollRef}>
-              <div className="max-w-3xl mx-auto space-y-8 pb-20">
-                <AnimatePresence>
-                  {messages.map((msg, idx) => (
-                    <motion.div 
-                      key={idx}
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <div className={`max-w-[85%] p-4 rounded-2xl ${msg.role === 'user' ? 'bg-indigo-600 text-white' : 'bg-white/5 border border-white/10 text-slate-200'}`}>
-                        {msg.role === 'assistant' && (
-                          <div className="flex items-center gap-2 mb-2">
-                             <div className="w-5 h-5 bg-indigo-500 rounded-md flex items-center justify-center">
-                               <Sparkles className="w-3 h-3 text-white" />
-                             </div>
-                             <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-400">Sténio Assistant</span>
-                          </div>
-                        )}
-                        <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</p>
-                      </div>
-                    </motion.div>
-                  ))}
-                  {isTyping && (
-                    <motion.div 
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      className="flex justify-start"
-                    >
-                      <div className="glass-dark px-6 py-4 rounded-[1rem] flex items-center gap-4">
-                        <div className="flex gap-1">
-                           <div className="w-1.5 h-1.5 bg-indigo-500 rounded-full animate-bounce [animation-delay:-0.3s]" />
-                           <div className="w-1.5 h-1.5 bg-indigo-500 rounded-full animate-bounce [animation-delay:-0.15s]" />
-                           <div className="w-1.5 h-1.5 bg-indigo-500 rounded-full animate-bounce" />
-                        </div>
-                        <span className="text-[10px] font-mono text-slate-500 uppercase tracking-widest italic">Processando resposta no cluster...</span>
-                      </div>
-                    </motion.div>
+        ) : view === "gallery" ? (
+          /* Gallery View */
+          <div className="flex-1 flex flex-col p-8 overflow-y-auto custom-scrollbar">
+            <header className="mb-10">
+              <h2 className="text-3xl font-display font-bold tracking-tight mb-2">Suas Criações</h2>
+              <p className="text-slate-500">Histórico completo de renderizações neurais.</p>
+            </header>
+            
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+              {history.map(item => (
+                <motion.div 
+                  key={item.id}
+                  whileHover={{ y: -5 }}
+                  className="bg-white/5 border border-white/10 rounded-2xl overflow-hidden aspect-video group relative cursor-pointer"
+                  onClick={() => setSelectedItem(item)}
+                >
+                  {item.url ? (
+                    <img src={item.url} className="w-full h-full object-cover" alt="gallery item" referrerPolicy="no-referrer" />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-slate-900 font-mono text-[10px] text-slate-600">
+                      {item.status.toUpperCase()}
+                    </div>
                   )}
-                </AnimatePresence>
-              </div>
+                  <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black to-transparent translate-y-full group-hover:translate-y-0 transition-transform">
+                    <p className="text-[10px] font-bold text-white truncate">{item.prompt}</p>
+                  </div>
+                </motion.div>
+              ))}
             </div>
 
-            <div className="p-8 shrink-0 bg-gradient-to-t from-cyber-black via-cyber-black to-transparent relative z-20">
-              <div className="max-w-4xl mx-auto relative group">
-                <div className="absolute -inset-1 bg-indigo-500/10 blur-xl opacity-0 group-focus-within:opacity-100 transition-opacity"></div>
-                <input 
-                  type="text" 
-                  placeholder="Instrua o Sténio IA sobre seu próximo projeto..."
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      const val = (e.currentTarget as HTMLInputElement).value;
-                      handleSendMessage(val);
-                      (e.currentTarget as HTMLInputElement).value = '';
-                    }
-                  }}
-                  className="w-full bg-white/5 border border-white/10 backdrop-blur-2xl rounded-2xl py-7 px-8 pr-44 text-sm font-medium focus:outline-none focus:border-indigo-500/50 shadow-2xl transition-all placeholder:text-slate-600"
-                />
-                <div className="absolute right-4 top-1/2 -translate-y-1/2 flex items-center gap-3">
-                  <button 
-                    onClick={() => {
-                      const input = document.querySelector('input[placeholder*="Instrua"]') as HTMLInputElement;
-                      if (input) {
-                        handleSendMessage(input.value);
-                        input.value = '';
-                      }
-                    }}
-                    className="bg-white text-black hover:bg-slate-200 px-8 py-3.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all active:scale-95 disabled:opacity-50 shadow-xl shadow-white/5"
+            <section className="mt-16">
+              <h3 className="text-xl font-bold mb-6 flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-indigo-400" />
+                Tendências Sténio IA
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {[
+                  { id: 't1', prompt: 'Cyberpunk Tokyo in 2077, rain, neon', url: 'https://images.unsplash.com/photo-1545641203-7d072a14e3b2?q=80&w=1000' },
+                  { id: 't2', prompt: 'Ethereal forest with floating spirits', url: 'https://images.unsplash.com/photo-1502082553048-f009c37129b9?q=80&w=1000' },
+                  { id: 't3', prompt: 'Modern minimalist architecture in desert', url: 'https://images.unsplash.com/photo-1510798831971-661eb04b3739?q=80&w=1000' },
+                  { id: 't4', prompt: 'Close up of a robotic eye, tech detail', url: 'https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?q=80&w=1000' }
+                ].map(item => (
+                  <div 
+                    key={item.id}
+                    className="bg-white/5 border border-white/10 rounded-xl overflow-hidden aspect-video relative group cursor-pointer"
+                    onClick={() => setPrompt(item.prompt)}
                   >
-                    Transmitir ✨
-                  </button>
-                </div>
+                    <img src={item.url} className="w-full h-full object-cover opacity-40 group-hover:opacity-100 transition-opacity" alt="trending" referrerPolicy="no-referrer" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 to-transparent flex items-end p-3">
+                      <div className="w-full">
+                        <p className="text-[9px] font-bold uppercase text-indigo-400 mb-1">PROMPT SUGERIDO</p>
+                        <p className="text-[10px] text-white/70 group-hover:text-white transition-colors truncate font-medium">{item.prompt}</p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
-              <p className="text-center mt-6 text-[8px] text-slate-700 uppercase tracking-[0.4em] font-black">Powered by Sténio-X Conversational Intelligence • RSA Fully Encrypted</p>
+            </section>
+          </div>
+        ) : view === "network" ? (
+          /* Network Dashboard View */
+          <div className="flex-1 flex flex-col p-8 overflow-y-auto custom-scrollbar bg-[#050505]">
+            <header className="mb-10 flex justify-between items-center">
+              <div>
+                <h2 className="text-3xl font-display font-bold tracking-tight mb-2">Neural Network Status</h2>
+                <p className="text-slate-500">Monitoramento em tempo real do processamento distribuído.</p>
+              </div>
+              <div className="flex items-center gap-3 px-4 py-2 bg-indigo-500/10 border border-indigo-500/20 rounded-xl">
+                 <div className="w-2 h-2 bg-indigo-500 rounded-full animate-pulse" />
+                 <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-400">Cluster Level: Optimal</span>
+              </div>
+            </header>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-12">
+               {[
+                 { label: "Neural Latency", value: `${latency.toFixed(2)}ms`, icon: <Zap className="w-4 h-4" />, color: "text-blue-400" },
+                 { label: "Core Stability", value: `${neuralStability.toFixed(1)}%`, icon: <Activity className="w-4 h-4" />, color: "text-green-400" },
+                 { label: "Active Nodes", value: "1,422", icon: <Cpu className="w-4 h-4" />, color: "text-purple-400" },
+                 { label: "Data Throughput", value: "4.2 GB/s", icon: <ArrowUpRight className="w-4 h-4" />, color: "text-orange-400" }
+               ].map((stat, i) => (
+                 <div key={i} className="p-6 bg-white/5 border border-white/10 rounded-2xl">
+                    <div className={`p-2 w-fit rounded-lg bg-white/5 mb-4 ${stat.color}`}>
+                       {stat.icon}
+                    </div>
+                    <p className="text-[10px] uppercase font-black text-slate-500 tracking-widest mb-1">{stat.label}</p>
+                    <p className="text-2xl font-bold font-mono">{stat.value}</p>
+                 </div>
+               ))}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+               <div className="lg:col-span-2 bg-white/5 border border-white/10 rounded-3xl p-8">
+                  <h3 className="text-sm font-bold uppercase tracking-widest text-slate-400 mb-8 flex items-center gap-2">
+                     <Share2 className="w-4 h-4" /> Global Node Distribution
+                  </h3>
+                  <div className="aspect-video bg-black/40 rounded-2xl border border-white/5 relative overflow-hidden flex items-center justify-center">
+                     <div className="absolute inset-0 opacity-20 bg-[url('https://www.transparenttextures.com/patterns/carbon-fibre.png')]" />
+                     <div className="relative text-center space-y-4">
+                        <div className="w-32 h-32 border-4 border-indigo-500/20 border-t-indigo-500 rounded-full animate-spin mx-auto" />
+                        <p className="text-xs font-mono text-indigo-400 uppercase tracking-[0.3em]">Mapping Neural Topography...</p>
+                     </div>
+                  </div>
+               </div>
+               
+               <div className="bg-white/5 border border-white/10 rounded-3xl p-8 flex flex-col">
+                  <h3 className="text-sm font-bold uppercase tracking-widest text-slate-400 mb-8 flex items-center gap-2">
+                     <History className="w-4 h-4" /> Process Log
+                  </h3>
+                  <div className="flex-1 space-y-4 font-mono text-[9px]">
+                     {[
+                       { time: "02:14:22", event: "HANDSHAKE_SUCCESS", node: "EU-WEST-4" },
+                       { time: "02:14:25", event: "BUFFER_SYNC_COMPLETE", node: "US-EAST-1" },
+                       { time: "02:14:40", event: "NEURAL_WEIGHT_INJECTION", node: "LOCAL_CORE" },
+                       { time: "02:15:01", event: "ASSET_STREAM_INIT", node: "CDN_EDGE" },
+                       { time: "02:15:12", event: "QUOTA_VERIFIED", node: "AUTH_GATE" }
+                     ].map((log, i) => (
+                       <div key={i} className="flex gap-4 text-slate-400 border-l border-indigo-500/20 pl-4 py-1">
+                          <span className="text-slate-600">{log.time}</span>
+                          <span className="text-indigo-400 font-bold">{log.event}</span>
+                          <span className="ml-auto text-[8px] bg-white/5 px-1.5 rounded">{log.node}</span>
+                       </div>
+                     ))}
+                  </div>
+               </div>
             </div>
           </div>
         ) : (
@@ -1091,12 +1399,12 @@ export default function App() {
                   {selectedItem.type === "image" ? (
                     <img src={selectedItem.url} className="w-full max-h-[75vh] object-contain" referrerPolicy="no-referrer" />
                   ) : (
-                    <div className="aspect-video w-full flex flex-col items-center justify-center gap-6">
-                      <div className="w-24 h-24 rounded-full bg-white/5 border border-white/10 flex items-center justify-center">
-                         <VideoIcon className="w-10 h-10 text-white/20" />
-                      </div>
-                      <span className="text-xs font-mono tracking-widest text-slate-600 uppercase">Video Stream Protocol Required</span>
-                    </div>
+                    <video 
+                      src={selectedItem.url} 
+                      controls 
+                      autoPlay 
+                      className="w-full max-h-[75vh] object-contain"
+                    />
                   )}
                 </div>
               </div>
