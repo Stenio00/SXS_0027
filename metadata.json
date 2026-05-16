@@ -1,0 +1,8 @@
+{
+  "name": "Sténio IA",
+  "description": "Professional AI-powered studio by Sténio for high-quality image and video generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
